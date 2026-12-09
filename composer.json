@@ -12,6 +12,11 @@
     ],
     "license": "MIT",
     "type": "library",
+    "homepage": "https://github.com/kareem-khaled-dev/laravel-email-verifier",
+    "support": {
+        "issues": "https://github.com/kareem-khaled-dev/laravel-email-verifier/issues",
+        "source": "https://github.com/kareem-khaled-dev/laravel-email-verifier"
+    },
     "authors": [
         {
             "name": "T-Horizons"
