@@ -5,17 +5,20 @@ declare(strict_types=1);
 namespace THorizons\EmailVerifier\Listeners;
 
 use Illuminate\Mail\Events\MessageSending;
+use Illuminate\Support\Facades\Event;
 use ReflectionClass;
 use Throwable;
 use THorizons\EmailVerifier\Attributes\VerificationWorkflow;
 use THorizons\EmailVerifier\Contracts\EmailVerifierInterface;
 use THorizons\EmailVerifier\Data\WorkflowClass;
+use THorizons\EmailVerifier\Events\EmailVerificationActionRequired;
 
 /**
- * Pre-send mail gate hooked into Laravel's MessageSending event (resolves R05 & Bug #12).
- * - Resolves workflow from X-EV-Workflow header OR any object in $event->data carrying #[VerificationWorkflow].
- * - Evaluates ALL recipients across To, Cc, and Bcc (never only the first recipient).
- * - Removes suppressed Cc/Bcc or partial To recipients; cancels sending if no To recipients remain.
+ * Pre-send mail gate hooked into Laravel's MessageSending event (R05, Bugs #2, #3, #12).
+ * - Evaluates ALL recipients across To, Cc, and Bcc.
+ * - Blocks ONLY explicit suppression actions (shouldBlockDelivery()); never silently drops
+ *   CHALLENGE_* or DEFER_AND_NOTIFY_USER mail that has no retry queue (dispatches an event instead).
+ * - Emits X-EV-Trace-Id ONLY for single-recipient messages (<= 64 chars, zero Bcc leakage).
  * - Fails open on any exception for transactional/critical workflows.
  */
 final class PreSendVerificationListener
@@ -41,15 +44,13 @@ final class PreSendVerificationListener
                 return null;
             }
 
-            $traceIds = [];
-            $allowedTo = $this->filterRecipientGroup($toAddresses, $workflow, $traceIds);
-            $allowedCc = $this->filterRecipientGroup($ccAddresses, $workflow, $traceIds);
-            $allowedBcc = $this->filterRecipientGroup($bccAddresses, $workflow, $traceIds);
+            $toTraces = [];
+            $ccTraces = [];
+            $bccTraces = [];
 
-            $headers = $event->message->getHeaders();
-            if (count($traceIds) > 0 && !$headers->has('X-EV-Trace-Id')) {
-                $headers->addTextHeader('X-EV-Trace-Id', implode(',', $traceIds));
-            }
+            $allowedTo = $this->filterRecipientGroup($toAddresses, $workflow, $toTraces);
+            $allowedCc = $this->filterRecipientGroup($ccAddresses, $workflow, $ccTraces);
+            $allowedBcc = $this->filterRecipientGroup($bccAddresses, $workflow, $bccTraces);
 
             // If all primary To recipients were suppressed (or no recipients remain at all), cancel send
             if (count($toAddresses) > 0 && count($allowedTo) === 0) {
@@ -69,6 +70,14 @@ final class PreSendVerificationListener
                 $event->message->bcc(...$allowedBcc);
             }
 
+            // Bug #3: Emit X-EV-Trace-Id ONLY when there is a single non-Bcc recipient so we never
+            // overflow ev_webhook_events.assessment_id varchar(64) or leak Bcc recipient IDs.
+            $totalAllowed = count($allowedTo) + count($allowedCc) + count($allowedBcc);
+            $headers = $event->message->getHeaders();
+            if ($totalAllowed === 1 && count($allowedTo) === 1 && count($toTraces) === 1 && !$headers->has('X-EV-Trace-Id')) {
+                $headers->addTextHeader('X-EV-Trace-Id', $toTraces[0]);
+            }
+
             return null;
         } catch (Throwable $e) {
             $failOpen = (bool) config("email-verifier.workflows.{$workflow}.fail_open", true);
@@ -78,20 +87,31 @@ final class PreSendVerificationListener
 
     /**
      * @param array<int, object> $addresses
-     * @param string[] $traceIds
+     * @param string[] $allowedTraces
      * @return array<int, object>
      */
-    private function filterRecipientGroup(array $addresses, string $workflow, array &$traceIds): array
+    private function filterRecipientGroup(array $addresses, string $workflow, array &$allowedTraces): array
     {
         $allowed = [];
         foreach ($addresses as $addr) {
             $email = $addr->getAddress();
             $decision = $this->verifier->evaluateAsync($email, $workflow);
-            $traceIds[] = $decision->assessmentId;
 
-            if ($decision->shouldAllowSend()) {
-                $allowed[] = $addr;
+            if ($decision->shouldBlockDelivery()) {
+                continue;
             }
+
+            // Bug #2: Non-blocking challenge/defer lets mail send while notifying the app via event
+            if (!$decision->shouldAllowSend() && class_exists(Event::class)) {
+                try {
+                    Event::dispatch(new EmailVerificationActionRequired($email, $decision));
+                } catch (Throwable $ignored) {
+                    // Do not break mail delivery if facade root is unbound in unit tests
+                }
+            }
+
+            $allowed[] = $addr;
+            $allowedTraces[] = $decision->assessmentId;
         }
         return $allowed;
     }
@@ -106,7 +126,6 @@ final class PreSendVerificationListener
             }
         }
 
-        // Scan $event->data for Mailable, Notification, or any object carrying #[VerificationWorkflow]
         foreach ($event->data as $value) {
             if (!is_object($value)) {
                 continue;

@@ -45,6 +45,24 @@ final class VerificationDecision
         ], true);
     }
 
+    /**
+     * Returns true ONLY for explicit suppression/block actions in enforce mode (Bug #2).
+     * Advisory challenges and defers are NOT silent delivery cancellations inside MessageSending.
+     */
+    public function shouldBlockDelivery(): bool
+    {
+        if ($this->mode === 'shadow') {
+            return false;
+        }
+
+        return in_array($this->action, [
+            PolicyAction::SUPPRESS_HARD,
+            PolicyAction::SUPPRESS_TEMPORARY,
+            PolicyAction::REQUIRE_RE_OPT_IN,
+            PolicyAction::REQUIRE_2FA_FOR_RECOVERY,
+        ], true);
+    }
+
     public function isShadowMode(): bool
     {
         return $this->mode === 'shadow';

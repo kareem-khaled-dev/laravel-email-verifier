@@ -57,12 +57,20 @@ final class SuppressionManager
         $multiPath = count($memory->nonexistentPaths) >= 2;
 
         if ($memory->nonexistentObsCount >= $minObs && ($timeSeparated || $multiPath)) {
+            // Bug #4: If the mailbox is ALREADY within an active suppression window, do NOT
+            // escalate TTL or bump escalationLevel on a rapid burst of bounces.
+            if ($memory->suppressedUntil !== null && $observedAt < $memory->suppressedUntil) {
+                return true;
+            }
+
             $ttls = (array) ($this->config['escalating_suppression_hours'] ?? [72, 336, 2160]);
             $idx = min($memory->escalationLevel, max(0, count($ttls) - 1));
             $ttlHours = (int) ($ttls[$idx] ?? 72);
 
             $memory->suppressedUntil = $observedAt + ($ttlHours * 3600);
             $memory->escalationLevel = min($memory->escalationLevel + 1, count($ttls));
+            // Bug #6: A corroborated hard bounce supersedes any prior OIDC assertion
+            $memory->oidcVerifiedUntil = null;
             return true;
         }
 

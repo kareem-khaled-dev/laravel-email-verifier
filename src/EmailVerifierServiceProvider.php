@@ -19,6 +19,7 @@ use THorizons\EmailVerifier\Classification\ReplyClassificationRegistry;
 use THorizons\EmailVerifier\Console\Commands\EraseMailboxCommand;
 use THorizons\EmailVerifier\Console\Commands\PruneEvidenceCommand;
 use THorizons\EmailVerifier\Console\Commands\ReportBaselineCommand;
+use THorizons\EmailVerifier\Console\Commands\RunCanaryChecksCommand;
 use THorizons\EmailVerifier\Console\Commands\TestReplyRegistryCommand;
 use THorizons\EmailVerifier\Contracts\DnsResolverInterface;
 use THorizons\EmailVerifier\Contracts\EmailVerifierInterface;
@@ -123,7 +124,8 @@ final class EmailVerifierServiceProvider extends ServiceProvider
                 $app->make(VerificationStoreInterface::class),
                 $app->make(ProbeClientInterface::class),
                 $app->make(ReplyClassifierInterface::class),
-                (array) $app['config']->get('email-verifier.probe.breaker', [])
+                (array) $app['config']->get('email-verifier.probe.breaker', []),
+                (int) $app['config']->get('email-verifier.accumulation.min_observations_for_confirmed', 2)
             );
         });
 
@@ -186,6 +188,7 @@ final class EmailVerifierServiceProvider extends ServiceProvider
                 PruneEvidenceCommand::class,
                 EraseMailboxCommand::class,
                 TestReplyRegistryCommand::class,
+                RunCanaryChecksCommand::class,
             ]);
         }
     }

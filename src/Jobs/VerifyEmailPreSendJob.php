@@ -12,15 +12,18 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Cache;
 use Throwable;
 use THorizons\EmailVerifier\Contracts\EmailVerifierInterface;
+use THorizons\EmailVerifier\Contracts\VerificationStoreInterface;
 use THorizons\EmailVerifier\Data\ExistenceState;
 use THorizons\EmailVerifier\Data\NotEvaluatedReason;
 use THorizons\EmailVerifier\Data\PolicyAction;
 use THorizons\EmailVerifier\Data\WorkflowClass;
+use THorizons\EmailVerifier\Support\PendingDecisionScoper;
 
 /**
- * Workload-isolated async pre-send verification job with singleflight
- * deduplication, optimistic email_version concurrency guard, and guaranteed
- * terminal pending decision write so UI never hangs in PENDING forever (R13, R14, R18, Bug #15).
+ * Workload-isolated async pre-send verification job with double-checked singleflight
+ * deduplication, account-isolated shared caching (zero cross-account leakage),
+ * optimistic email_version concurrency guard, and guaranteed terminal pending writes
+ * (resolves R13, R14, R18, Bug #9 & Bug #15).
  */
 final class VerifyEmailPreSendJob implements ShouldQueue
 {
@@ -46,28 +49,37 @@ final class VerifyEmailPreSendJob implements ShouldQueue
         $this->onQueue($queueName);
     }
 
-    public function handle(EmailVerifierInterface $verifier): void
+    public function handle(EmailVerifierInterface $verifier, ?VerificationStoreInterface $store = null): void
     {
+        if ($store !== null && $this->emailVersion < $store->getAccountEmailVersion($this->accountId)) {
+            return; // Stale job superseded by a newer email edit
+        }
+
         $singleflightHash = hash('sha256', $this->email . '|' . $this->workflow);
         $lockKey = 'ev:singleflight:' . $singleflightHash;
         $sharedResultKey = 'ev:singleflight_result:' . $singleflightHash;
         $pendingKey = 'ev:pending_decision:' . $this->accountId . ':' . $this->emailVersion;
 
+        // Bug #9: Fast-path check BEFORE lock so concurrent/back-to-back jobs reuse result without re-probing
+        $existingShared = Cache::get($sharedResultKey);
+        if (is_array($existingShared)) {
+            Cache::put($pendingKey, PendingDecisionScoper::scopeToAccount($existingShared, $this->accountId, $this->emailVersion), 300);
+            return;
+        }
+
         $lock = Cache::lock($lockKey, 15);
         $acquired = false;
 
         try {
-            // Bug #15: Wait briefly for in-flight singleflight owner instead of returning empty
             $acquired = (bool) $lock->block(5);
         } catch (Throwable $e) {
             $acquired = false;
         }
 
         if (!$acquired) {
-            // Reuse shared singleflight result if available, else fail open so UI never hangs
             $shared = Cache::get($sharedResultKey);
             if (is_array($shared)) {
-                Cache::put($pendingKey, $shared, 300);
+                Cache::put($pendingKey, PendingDecisionScoper::scopeToAccount($shared, $this->accountId, $this->emailVersion), 300);
                 return;
             }
             $this->writeFailOpenDecision($pendingKey, NotEvaluatedReason::GATE_TIMEOUT_FAIL_OPEN);
@@ -75,6 +87,18 @@ final class VerifyEmailPreSendJob implements ShouldQueue
         }
 
         try {
+            // Bug #9: Double-checked singleflight AFTER acquiring lock — if the previous lock holder
+            // just populated $sharedResultKey, reuse it instead of probing the remote MX a second time!
+            $sharedAfterLock = Cache::get($sharedResultKey);
+            if (is_array($sharedAfterLock)) {
+                Cache::put($pendingKey, PendingDecisionScoper::scopeToAccount($sharedAfterLock, $this->accountId, $this->emailVersion), 300);
+                return;
+            }
+
+            if ($store !== null && $this->emailVersion < $store->getAccountEmailVersion($this->accountId)) {
+                return;
+            }
+
             $decision = $verifier->evaluateAsync(
                 email: $this->email,
                 workflow: $this->workflow,
@@ -84,9 +108,12 @@ final class VerifyEmailPreSendJob implements ShouldQueue
                 pinnedMailFrom: $this->pinnedMailFrom
             );
 
-            $payload = $decision->toArray();
-            Cache::put($sharedResultKey, $payload, 30);
-            Cache::put($pendingKey, $payload, 300);
+            $fullPayload = $decision->toArray();
+            // Bug #9: Strip account-specific identifiers before caching in the shared singleflight entry
+            $accountAgnosticShared = PendingDecisionScoper::stripAccountFields($fullPayload);
+
+            Cache::put($sharedResultKey, $accountAgnosticShared, 30);
+            Cache::put($pendingKey, PendingDecisionScoper::scopeToAccount($accountAgnosticShared, $this->accountId, $this->emailVersion), 300);
         } finally {
             $lock->release();
         }
@@ -94,9 +121,35 @@ final class VerifyEmailPreSendJob implements ShouldQueue
 
     public function failed(?Throwable $exception = null): void
     {
-        // Bug #15: Ensure failed job writes a terminal fail-open state so UI stops polling
         $pendingKey = 'ev:pending_decision:' . $this->accountId . ':' . $this->emailVersion;
         $this->writeFailOpenDecision($pendingKey, NotEvaluatedReason::INFRASTRUCTURE_ERROR);
+    }
+
+    /**
+     * Removes account-specific identifiers so shared singleflight cache entries
+     * can never leak one account's metadata into another account (Bug #9).
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public static function stripAccountFields(array $payload): array
+    {
+        unset($payload['account_id'], $payload['email_version']);
+        return $payload;
+    }
+
+    /**
+     * Attaches ONLY the current job's own account_id and email_version.
+     *
+     * @param array<string, mixed> $sharedPayload
+     * @return array<string, mixed>
+     */
+    public static function scopePayloadToAccount(array $sharedPayload, string $accountId, int $emailVersion): array
+    {
+        $scoped = self::stripAccountFields($sharedPayload);
+        $scoped['account_id'] = $accountId;
+        $scoped['email_version'] = $emailVersion;
+        return $scoped;
     }
 
     private function writeFailOpenDecision(string $pendingKey, string $reason): void

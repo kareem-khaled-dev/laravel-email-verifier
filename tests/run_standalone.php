@@ -132,6 +132,7 @@ namespace {
         \THorizons\EmailVerifier\Tests\Contract\ReplyRegistryGoldenTest::class,
         \THorizons\EmailVerifier\Tests\Feature\EdgeCaseMatrixTest::class,
         \THorizons\EmailVerifier\Tests\Feature\BugFixesRegressionTest::class,
+        \THorizons\EmailVerifier\Tests\Feature\ThirdReviewRegressionTest::class,
     ];
 
     $passed = 0;

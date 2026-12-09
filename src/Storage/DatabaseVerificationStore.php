@@ -11,6 +11,7 @@ use THorizons\EmailVerifier\Data\EvidenceRecordData;
 use THorizons\EmailVerifier\Data\MailboxMemoryState;
 use THorizons\EmailVerifier\Data\NormalizedEspEvent;
 use THorizons\EmailVerifier\Data\VerificationDecision;
+use THorizons\EmailVerifier\Support\PayloadRedactor;
 
 /**
  * Laravel database-backed implementation of VerificationStoreInterface.
@@ -161,6 +162,52 @@ final class DatabaseVerificationStore implements VerificationStoreInterface
             ->update(['is_voided' => true]);
     }
 
+    public function rollbackVoidedProbeObservations(
+        string $probeIp,
+        string $providerFamily,
+        int $sinceTimestamp,
+        int $minObsForConfirmed = 2
+    ): int {
+        $rows = DB::table('ev_evidence_records')
+            ->where('probe_ip', $probeIp)
+            ->where('provider_family', $providerFamily)
+            ->where('polarity', 'NEGATIVE')
+            ->where('is_voided', true)
+            ->where('observed_at', '>=', date('Y-m-d H:i:s', $sinceTimestamp))
+            ->selectRaw('exact_key, COUNT(*) as cnt')
+            ->groupBy('exact_key')
+            ->get();
+
+        $rolledBack = 0;
+        foreach ($rows as $row) {
+            $exactKey = (string) $row->exact_key;
+            $voidedCount = (int) $row->cnt;
+            $memory = $this->findMemoryByExactKeys([$exactKey]);
+            if ($memory === null) {
+                continue;
+            }
+
+            $memory->nonexistentObsCount = max(0, $memory->nonexistentObsCount - $voidedCount);
+            if ($memory->nonexistentObsCount < $minObsForConfirmed) {
+                $memory->suppressedUntil = null;
+                $memory->escalationLevel = 0;
+                $memory->nonexistentPaths = array_values(array_filter(
+                    $memory->nonexistentPaths,
+                    static fn (string $p): bool => $p !== 'stage3_probe'
+                ));
+                if ($memory->nonexistentObsCount === 0) {
+                    $memory->firstNonexistentAt = null;
+                    $memory->lastNonexistentAt = null;
+                    $memory->reOptInRequired = false;
+                }
+            }
+            $this->saveMemory($memory);
+            $rolledBack++;
+        }
+
+        return $rolledBack;
+    }
+
     public function recordWebhookEvent(NormalizedEspEvent $event, ?string $exactKey, string $status, ?string $errorMessage = null): bool
     {
         // Bug #11: Only block duplicates if already successfully processed; allow retries of 'dlq' rows
@@ -168,10 +215,16 @@ final class DatabaseVerificationStore implements VerificationStoreInterface
             return false;
         }
 
-        // Bug #10: Redact plaintext recipient from stored payload unless quarantined in DLQ
+        // Bug #8: Redact plaintext recipient recursively BEFORE JSON encoding (handles Unicode/slashes)
         $storedPayload = $status === 'dlq'
             ? $event->rawPayload
-            : $this->redactRecipientFromPayload($event->rawPayload, $event->recipient);
+            : PayloadRedactor::redact($event->rawPayload, $event->recipient);
+
+        // Bug #3: Guard varchar(64) assessment_id column against malformed or multi-id headers
+        $safeAssessmentId = $event->assessmentId;
+        if ($safeAssessmentId !== null && (strlen($safeAssessmentId) > 64 || str_contains($safeAssessmentId, ','))) {
+            $safeAssessmentId = null;
+        }
 
         $now = date('Y-m-d H:i:s');
         DB::table('ev_webhook_events')->updateOrInsert(
@@ -183,12 +236,12 @@ final class DatabaseVerificationStore implements VerificationStoreInterface
                 'event_type' => $event->eventType,
                 'exact_key' => $exactKey,
                 'message_id' => $event->messageId,
-                'assessment_id' => $event->assessmentId,
+                'assessment_id' => $safeAssessmentId,
                 'is_esp_suppressed' => $event->isEspSuppressed,
                 'event_timestamp' => date('Y-m-d H:i:s', $event->eventTimestamp),
                 'status' => $status,
                 'error_message' => $errorMessage,
-                'raw_payload' => json_encode($storedPayload),
+                'raw_payload' => json_encode($storedPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 'created_at' => $now,
                 'updated_at' => $now,
             ]
@@ -221,26 +274,26 @@ final class DatabaseVerificationStore implements VerificationStoreInterface
         $domain = strtolower($domain);
         $now = date('Y-m-d H:i:s');
 
-        $exists = DB::table('ev_domain_metrics')
-            ->where('domain', $domain)
-            ->where('bucket_hour', $bucketStr)
-            ->exists();
+        // Bug #10: Atomic insertOrIgnore + increment eliminates duplicate-key race & retry double-counting
+        DB::table('ev_domain_metrics')->insertOrIgnore([
+            'domain' => $domain,
+            'bucket_hour' => $bucketStr,
+            'sent_count' => 0,
+            'delivered_count' => 0,
+            'nonexistent_count' => 0,
+            'known_good_nonexistent_count' => 0,
+            'policy_reject_count' => 0,
+            'storm_active' => false,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
 
-        if (!$exists) {
-            DB::table('ev_domain_metrics')->insert([
-                'domain' => $domain,
-                'bucket_hour' => $bucketStr,
-                $field => $delta,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
-            return;
+        if ($delta !== 0) {
+            DB::table('ev_domain_metrics')
+                ->where('domain', $domain)
+                ->where('bucket_hour', $bucketStr)
+                ->increment($field, $delta, ['updated_at' => $now]);
         }
-
-        DB::table('ev_domain_metrics')
-            ->where('domain', $domain)
-            ->where('bucket_hour', $bucketStr)
-            ->increment($field, $delta, ['updated_at' => $now]);
     }
 
     public function getDomainStormWindowStats(string $domain, int $windowMinutes, int $nowTimestamp): array
@@ -459,24 +512,6 @@ final class DatabaseVerificationStore implements VerificationStoreInterface
             'assessments_pruned' => $assDeleted,
             'webhooks_pruned' => $whDeleted,
         ];
-    }
-
-    /**
-     * @param array<string, mixed> $payload
-     * @return array<string, mixed>
-     */
-    private function redactRecipientFromPayload(array $payload, string $recipient): array
-    {
-        if ($recipient === '') {
-            return $payload;
-        }
-        $json = json_encode($payload);
-        if (!is_string($json)) {
-            return [];
-        }
-        $scrubbed = str_ireplace($recipient, '[REDACTED]', $json);
-        $decoded = json_decode($scrubbed, true);
-        return is_array($decoded) ? $decoded : [];
     }
 
     public function getBaselineReportStats(): array

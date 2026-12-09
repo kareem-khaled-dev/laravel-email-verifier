@@ -230,6 +230,7 @@ return [
     */
     'probe' => [
         'driver' => env('EV_PROBE_DRIVER', 'null'),
+        'egress_ip' => env('EV_PROBE_EGRESS_IP', 'default'),
         'helo_domain' => env('EV_PROBE_HELO_DOMAIN', 'probe.localhost'),
         'mail_from' => env('EV_PROBE_MAIL_FROM', 'verify-probe@probe.localhost'),
         'ipv4_only' => (bool) env('EV_PROBE_IPV4_ONLY', true),

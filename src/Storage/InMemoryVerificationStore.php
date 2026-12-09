@@ -116,6 +116,55 @@ final class InMemoryVerificationStore implements VerificationStoreInterface
         return $count;
     }
 
+    public function rollbackVoidedProbeObservations(
+        string $probeIp,
+        string $providerFamily,
+        int $sinceTimestamp,
+        int $minObsForConfirmed = 2
+    ): int {
+        $voidedByExactKey = [];
+        foreach ($this->evidence as $row) {
+            if (
+                ($row['probe_ip'] ?? null) === $probeIp
+                && ($row['provider_family'] ?? null) === $providerFamily
+                && ($row['polarity'] ?? '') === 'NEGATIVE'
+                && ((bool) ($row['is_voided'] ?? false)) === true
+                && ((int) ($row['observed_at'] ?? 0)) >= $sinceTimestamp
+            ) {
+                $ek = (string) ($row['exact_key'] ?? '');
+                if ($ek !== '') {
+                    $voidedByExactKey[$ek] = ($voidedByExactKey[$ek] ?? 0) + 1;
+                }
+            }
+        }
+
+        $rolledBack = 0;
+        foreach ($voidedByExactKey as $exactKey => $voidedCount) {
+            if (!isset($this->memories[$exactKey])) {
+                continue;
+            }
+            $mem = $this->memories[$exactKey];
+            $mem->nonexistentObsCount = max(0, $mem->nonexistentObsCount - $voidedCount);
+            if ($mem->nonexistentObsCount < $minObsForConfirmed) {
+                $mem->suppressedUntil = null;
+                $mem->escalationLevel = 0;
+                $mem->nonexistentPaths = array_values(array_filter(
+                    $mem->nonexistentPaths,
+                    static fn (string $p): bool => $p !== 'stage3_probe'
+                ));
+                if ($mem->nonexistentObsCount === 0) {
+                    $mem->firstNonexistentAt = null;
+                    $mem->lastNonexistentAt = null;
+                    $mem->reOptInRequired = false;
+                }
+            }
+            $this->memories[$exactKey] = $mem;
+            $rolledBack++;
+        }
+
+        return $rolledBack;
+    }
+
     public function recordWebhookEvent(NormalizedEspEvent $event, ?string $exactKey, string $status, ?string $errorMessage = null): bool
     {
         $key = $event->espProvider . ':' . $event->espEventId;

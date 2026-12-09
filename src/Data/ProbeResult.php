@@ -15,7 +15,13 @@ final class ProbeResult
         public ?string $mailFrom = null,
         public ?bool $isCatchAll = null,
         public ?bool $tlsUsed = null,
-        public ?string $errorReason = null
+        public ?string $errorReason = null,
+        public string $stageReached = 'RCPT'
     ) {
+    }
+
+    public function reachedRecipientStage(): bool
+    {
+        return $this->connected && $this->stageReached === 'RCPT';
     }
 }

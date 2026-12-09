@@ -419,45 +419,9 @@ final class EmailVerifierManager implements EmailVerifierInterface
                     }
                 }
 
-                // Fresh human confirmation or trusted OIDC assertion bypasses active probing
-                if (
-                    $memory->humanConfirmedAt !== null
-                    && ($now - $memory->humanConfirmedAt) <= (30 * 86400)
-                    && !in_array('trap_risk', $riskTags, true)
-                ) {
-                    $evidence[] = new EvidenceRecordData('STAGE_0_MEMORY', 'IDENTITY_ASSERTION', 'HUMAN_OWNERSHIP_CONFIRMED', 'POSITIVE', 'HIGH', null, null, null, null, null, false, false, $memory->humanConfirmedAt);
-                    return $this->finalizeDecision(
-                        $assessmentId, $workflow, $mode, ExistenceState::CONFIRMED_EXISTENT, 'HUMAN_CONFIRMED_MEMORY', null,
-                        $this->fingerprinter->fingerprint($canonical->domainAscii),
-                        $riskTags, $signals, $evidence, $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
-                        $accountId, $emailVersion, $now, $decisionTtl, $isSync
-                    );
-                }
-
-                if ($memory->oidcVerifiedUntil !== null && $memory->oidcVerifiedUntil > $now && !in_array('trap_risk', $riskTags, true)) {
-                    $evidence[] = new EvidenceRecordData('STAGE_0_MEMORY', 'IDENTITY_ASSERTION', 'OIDC_TRUSTED_CONFIRMED', 'POSITIVE', 'HIGH', null, null, null, null, null, false, false, $now);
-                    return $this->finalizeDecision(
-                        $assessmentId, $workflow, $mode, ExistenceState::CONFIRMED_EXISTENT, 'OIDC_MEMORY_BYPASS', null,
-                        $this->fingerprinter->fingerprint($canonical->domainAscii),
-                        $riskTags, $signals, $evidence, $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
-                        $accountId, $emailVersion, $now, $decisionTtl, $isSync
-                    );
-                }
-
-                // Bug #7: Active 5.2.x impairment suppression is strictly separate from nonexistence suppression
-                if ($memory->impairedSuppressedUntil !== null && $memory->impairedSuppressedUntil > $now && ($memory->suppressedUntil === null || $memory->suppressedUntil <= $now)) {
-                    $signals['mailbox_disabled'] = true;
-                    $evidence[] = new EvidenceRecordData('STAGE_0_MEMORY', 'EMPIRICAL_DELIVERY_HISTORY', 'REPEATED_52X_IMPAIRED', 'IMPAIRED', 'HIGH', null, null, null, null, null, false, false, $now);
-                    return $this->finalizeDecision(
-                        $assessmentId, $workflow, $mode, ExistenceState::DELIVERABILITY_IMPAIRED, 'REPEATED_52X_IMPAIRED', null,
-                        $this->fingerprinter->fingerprint($canonical->domainAscii),
-                        $riskTags, $signals, $evidence, $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
-                        $accountId, $emailVersion, $now, $decisionTtl, $isSync
-                    );
-                }
-
-                // Active corroborated nonexistence suppression in memory (respects storm freeze & critical security bar)
-                if ($memory->suppressedUntil !== null && $memory->suppressedUntil > $now && !$stormActive) {
+                // Bug #5 & #6: Evaluate active suppressions BEFORE human/OIDC positive bypasses,
+                // and NEVER lift pre-existing corroborated suppressions just because a domain storm is active.
+                if ($memory->suppressedUntil !== null && $memory->suppressedUntil > $now) {
                     $subReason = 'CORROBORATED_SUPPRESSION_MEMORY';
                     if ($workflow === WorkflowClass::CRITICAL_SECURITY) {
                         $minCrit = (int) ($wfConfig['min_independent_bounces_to_suppress'] ?? 3);
@@ -473,6 +437,52 @@ final class EmailVerifierManager implements EmailVerifierInterface
                     $evidence[] = new EvidenceRecordData('STAGE_0_MEMORY', 'EMPIRICAL_DELIVERY_HISTORY', 'SUPPRESSION_MEMORY_HIT', 'NEGATIVE', 'HIGH', null, null, null, null, null, false, false, $now);
                     return $this->finalizeDecision(
                         $assessmentId, $workflow, $mode, ExistenceState::CONFIRMED_NONEXISTENT, $subReason, null,
+                        $this->fingerprinter->fingerprint($canonical->domainAscii),
+                        $riskTags, $signals, $evidence, $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
+                        $accountId, $emailVersion, $now, $decisionTtl, $isSync
+                    );
+                }
+
+                // Bug #7: Active 5.2.x impairment suppression is strictly separate from nonexistence suppression
+                if ($memory->impairedSuppressedUntil !== null && $memory->impairedSuppressedUntil > $now) {
+                    $signals['mailbox_disabled'] = true;
+                    $evidence[] = new EvidenceRecordData('STAGE_0_MEMORY', 'EMPIRICAL_DELIVERY_HISTORY', 'REPEATED_52X_IMPAIRED', 'IMPAIRED', 'HIGH', null, null, null, null, null, false, false, $now);
+                    return $this->finalizeDecision(
+                        $assessmentId, $workflow, $mode, ExistenceState::DELIVERABILITY_IMPAIRED, 'REPEATED_52X_IMPAIRED', null,
+                        $this->fingerprinter->fingerprint($canonical->domainAscii),
+                        $riskTags, $signals, $evidence, $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
+                        $accountId, $emailVersion, $now, $decisionTtl, $isSync
+                    );
+                }
+
+                // Bug #6: Human/OIDC positive bypass applies ONLY if no newer nonexistence bounce occurred after confirmation
+                $hasLaterNonexistence = $memory->lastNonexistentAt !== null
+                    && ($memory->humanConfirmedAt === null || $memory->lastNonexistentAt > $memory->humanConfirmedAt);
+
+                if (
+                    $memory->humanConfirmedAt !== null
+                    && ($now - $memory->humanConfirmedAt) <= (30 * 86400)
+                    && !$hasLaterNonexistence
+                    && !in_array('trap_risk', $riskTags, true)
+                ) {
+                    $evidence[] = new EvidenceRecordData('STAGE_0_MEMORY', 'IDENTITY_ASSERTION', 'HUMAN_OWNERSHIP_CONFIRMED', 'POSITIVE', 'HIGH', null, null, null, null, null, false, false, $memory->humanConfirmedAt);
+                    return $this->finalizeDecision(
+                        $assessmentId, $workflow, $mode, ExistenceState::CONFIRMED_EXISTENT, 'HUMAN_CONFIRMED_MEMORY', null,
+                        $this->fingerprinter->fingerprint($canonical->domainAscii),
+                        $riskTags, $signals, $evidence, $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
+                        $accountId, $emailVersion, $now, $decisionTtl, $isSync
+                    );
+                }
+
+                if (
+                    $memory->oidcVerifiedUntil !== null
+                    && $memory->oidcVerifiedUntil > $now
+                    && $memory->nonexistentObsCount === 0
+                    && !in_array('trap_risk', $riskTags, true)
+                ) {
+                    $evidence[] = new EvidenceRecordData('STAGE_0_MEMORY', 'IDENTITY_ASSERTION', 'OIDC_TRUSTED_CONFIRMED', 'POSITIVE', 'HIGH', null, null, null, null, null, false, false, $now);
+                    return $this->finalizeDecision(
+                        $assessmentId, $workflow, $mode, ExistenceState::CONFIRMED_EXISTENT, 'OIDC_MEMORY_BYPASS', null,
                         $this->fingerprinter->fingerprint($canonical->domainAscii),
                         $riskTags, $signals, $evidence, $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
                         $accountId, $emailVersion, $now, $decisionTtl, $isSync
@@ -615,8 +625,13 @@ final class EmailVerifierManager implements EmailVerifierInterface
                 );
             }
 
-            $probeIpKey = $pinnedProbeIp ?? 'default';
-            if ($this->store->isBreakerOpen($providerFamily, $probeIpKey, $now)) {
+            // Bug #7: Normalize effective probe IP consistently so breaker, evidence, and canary voiding always match
+            $effectiveProbeIp = $pinnedProbeIp ?? (string) ($this->config['probe']['egress_ip'] ?? 'default');
+            if ($effectiveProbeIp === '') {
+                $effectiveProbeIp = 'default';
+            }
+
+            if ($this->store->isBreakerOpen($providerFamily, $effectiveProbeIp, $now)) {
                 return $this->finalizeDecision(
                     $assessmentId, $workflow, $mode, ExistenceState::NOT_EVALUATED, 'PROBE_BREAKER_OPEN',
                     NotEvaluatedReason::BREAKER_OPEN,
@@ -626,11 +641,11 @@ final class EmailVerifierManager implements EmailVerifierInterface
                 );
             }
 
-            // Catch-all negative control (domain-cached; Bug #5: never cache false on 4xx/5.7.1/timeout)
+            // Catch-all negative control (domain-cached; Bug #1 & #5: only act when RCPT stage reached)
             $isCatchAll = $this->store->getCachedCatchAll($canonical->domainAscii, $now);
             if ($isCatchAll === null && $providerFamily !== 'gmail') {
                 $caProbe = $this->probeClient->probeCatchAll($canonical->domainAscii, $providerFamily, $dns->mxRecords, $pinnedProbeIp);
-                if ($caProbe->connected) {
+                if ($caProbe->reachedRecipientStage()) {
                     if ($caProbe->smtpCode === 250 || $caProbe->smtpCode === 251 || $caProbe->isCatchAll === true) {
                         $isCatchAll = true;
                         $this->store->setCachedCatchAll($canonical->domainAscii, true, $now + 86400);
@@ -654,7 +669,7 @@ final class EmailVerifierManager implements EmailVerifierInterface
                 $sub = in_array($providerFamily, ['proofpoint', 'mimecast', 'barracuda'], true)
                     ? 'UNCERTAIN_DEFERRED_GATEWAY'
                     : 'CATCH_ALL_DOMAIN';
-                $evidence[] = new EvidenceRecordData('STAGE_3_SMTP', 'MX_ACTIVE_PROBE', $sub, 'INCONCLUSIVE', 'HIGH', 250, null, null, $pinnedProbeIp, $providerFamily, false, false, $now, 86400);
+                $evidence[] = new EvidenceRecordData('STAGE_3_SMTP', 'MX_ACTIVE_PROBE', $sub, 'INCONCLUSIVE', 'HIGH', 250, null, null, $effectiveProbeIp, $providerFamily, false, false, $now, 86400);
                 return $this->finalizeDecision(
                     $assessmentId, $workflow, $mode, ExistenceState::UNCERTAIN, $sub, null,
                     $providerFamily, $riskTags, $signals, $evidence,
@@ -664,10 +679,38 @@ final class EmailVerifierManager implements EmailVerifierInterface
             }
 
             $probeResult = $this->probeClient->probe($canonical, $providerFamily, $dns->mxRecords, $pinnedProbeIp, $pinnedMailFrom);
+            $recordedProbeIp = ($probeResult->probeIp !== null && $probeResult->probeIp !== '') ? $probeResult->probeIp : $effectiveProbeIp;
+
             if (!$probeResult->connected) {
                 return $this->finalizeDecision(
                     $assessmentId, $workflow, $mode, ExistenceState::NOT_EVALUATED, 'PROBE_CONNECT_FAILED',
                     NotEvaluatedReason::GATE_TIMEOUT_FAIL_OPEN,
+                    $providerFamily, $riskTags, $signals, $evidence,
+                    $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
+                    $accountId, $emailVersion, $now, $decisionTtl, false
+                );
+            }
+
+            // Bug #1: Any SMTP error BEFORE RCPT TO (BANNER, EHLO, STARTTLS, MAIL_FROM) is a probe/sender
+            // health failure and MUST NEVER be classified or counted against the recipient mailbox!
+            if (!$probeResult->reachedRecipientStage()) {
+                $evidence[] = new EvidenceRecordData(
+                    stage: 'STAGE_3_SMTP',
+                    independenceGroup: 'MX_ACTIVE_PROBE',
+                    evidenceClass: 'PROBE_PRE_RCPT_FAILURE_' . $probeResult->stageReached,
+                    polarity: 'PROBE_HEALTH',
+                    confidence: 'HIGH',
+                    rawCode: $probeResult->smtpCode,
+                    enhancedStatus: $probeResult->enhancedStatus,
+                    rawExcerpt: $probeResult->rawReply,
+                    probeIp: $recordedProbeIp,
+                    providerFamily: $providerFamily,
+                    observedAtTimestamp: $now,
+                    ttlSeconds: 3600
+                );
+                return $this->finalizeDecision(
+                    $assessmentId, $workflow, $mode, ExistenceState::NOT_EVALUATED, 'PRE_RCPT_PROBE_FAILURE',
+                    NotEvaluatedReason::INFRASTRUCTURE_ERROR,
                     $providerFamily, $riskTags, $signals, $evidence,
                     $canonical->exactKey, $canonical->normalizedKey, $canonical->domainAscii,
                     $accountId, $emailVersion, $now, $decisionTtl, false
@@ -690,7 +733,7 @@ final class EmailVerifierManager implements EmailVerifierInterface
                 rawCode: $probeResult->smtpCode,
                 enhancedStatus: $probeResult->enhancedStatus,
                 rawExcerpt: $probeResult->rawReply,
-                probeIp: $probeResult->probeIp ?? $pinnedProbeIp,
+                probeIp: $recordedProbeIp,
                 providerFamily: $providerFamily,
                 isSuspectStorm: $stormActive,
                 observedAtTimestamp: $now,

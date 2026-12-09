@@ -61,9 +61,8 @@ final class SmtpDirectProbeClient implements ProbeClientInterface
             pinnedProbeIp: $pinnedProbeIp,
             pinnedMailFrom: null
         );
-        // Bug #5: Only classify catch-all on explicit 250/251 acceptance; leave null on
-        // timeouts, 4xx, or 5.7.1 so transient refusals are NEVER cached as non-catch-all.
-        if ($result->connected && ($result->smtpCode === 250 || $result->smtpCode === 251)) {
+        // Bug #5 & #1: Only classify catch-all when RCPT stage was reached with 250/251
+        if ($result->reachedRecipientStage() && ($result->smtpCode === 250 || $result->smtpCode === 251)) {
             $result->isCatchAll = true;
         }
         return $result;
@@ -146,7 +145,7 @@ final class SmtpDirectProbeClient implements ProbeClientInterface
                 $banner = $this->readResponse($socket, $maxBytes);
                 if ($banner['code'] !== 220) {
                     $this->sendQuit($socket);
-                    return $this->buildResult(true, $banner, $pinnedProbeIp, $mailFrom, false);
+                    return $this->buildResult(true, $banner, $pinnedProbeIp, $mailFrom, false, 'BANNER', 'PRE_RCPT_REJECTION:BANNER');
                 }
 
                 // 2. EHLO with clean HELO fallback
@@ -156,13 +155,13 @@ final class SmtpDirectProbeClient implements ProbeClientInterface
                     $heloResp = $this->command($socket, 'HELO ' . $helo, $maxBytes);
                     if ($heloResp['code'] !== 250) {
                         $this->sendQuit($socket);
-                        return $this->buildResult(true, $heloResp, $pinnedProbeIp, $mailFrom, false);
+                        return $this->buildResult(true, $heloResp, $pinnedProbeIp, $mailFrom, false, 'EHLO', 'PRE_RCPT_REJECTION:HELO');
                     }
                 } elseif ($ehlo['code'] === 250) {
                     $supportsStartTls = str_contains(strtoupper($ehlo['raw']), 'STARTTLS');
                 } else {
                     $this->sendQuit($socket);
-                    return $this->buildResult(true, $ehlo, $pinnedProbeIp, $mailFrom, false);
+                    return $this->buildResult(true, $ehlo, $pinnedProbeIp, $mailFrom, false, 'EHLO', 'PRE_RCPT_REJECTION:EHLO');
                 }
 
                 // 3. Opportunistic STARTTLS
@@ -178,11 +177,11 @@ final class SmtpDirectProbeClient implements ProbeClientInterface
                     }
                 }
 
-                // 4. MAIL FROM
+                // 4. MAIL FROM (Bug #1: rejections here are sender/probe-health errors, NEVER recipient nonexistence)
                 $fromResp = $this->command($socket, 'MAIL FROM:<' . $mailFrom . '>', $maxBytes);
                 if ($fromResp['code'] !== 250) {
                     $this->sendQuit($socket);
-                    return $this->buildResult(true, $fromResp, $pinnedProbeIp, $mailFrom, $tlsUsed);
+                    return $this->buildResult(true, $fromResp, $pinnedProbeIp, $mailFrom, $tlsUsed, 'MAIL_FROM', 'PRE_RCPT_REJECTION:MAIL_FROM');
                 }
 
                 // 5. Single RCPT TO (never multiple per session)
@@ -192,7 +191,7 @@ final class SmtpDirectProbeClient implements ProbeClientInterface
                 @fwrite($socket, "RSET\r\n");
                 $this->sendQuit($socket);
 
-                return $this->buildResult(true, $rcptResp, $pinnedProbeIp, $mailFrom, $tlsUsed);
+                return $this->buildResult(true, $rcptResp, $pinnedProbeIp, $mailFrom, $tlsUsed, 'RCPT', null);
             } finally {
                 if (is_resource($socket)) {
                     @fclose($socket);
@@ -204,7 +203,8 @@ final class SmtpDirectProbeClient implements ProbeClientInterface
             connected: false,
             probeIp: $pinnedProbeIp,
             mailFrom: $mailFrom,
-            errorReason: 'CONNECTION_FAILED_OR_TIMEOUT'
+            errorReason: 'CONNECTION_FAILED_OR_TIMEOUT',
+            stageReached: 'CONNECT'
         );
     }
 
@@ -289,7 +289,9 @@ final class SmtpDirectProbeClient implements ProbeClientInterface
         array $resp,
         ?string $probeIp,
         string $mailFrom,
-        bool $tlsUsed
+        bool $tlsUsed,
+        string $stageReached = 'RCPT',
+        ?string $errorReason = null
     ): ProbeResult {
         return new ProbeResult(
             connected: $connected,
@@ -298,7 +300,9 @@ final class SmtpDirectProbeClient implements ProbeClientInterface
             rawReply: $resp['raw'],
             probeIp: $probeIp,
             mailFrom: $mailFrom,
-            tlsUsed: $tlsUsed
+            tlsUsed: $tlsUsed,
+            errorReason: $errorReason,
+            stageReached: $stageReached
         );
     }
 }

@@ -40,6 +40,17 @@ interface VerificationStoreInterface
         int $sinceTimestamp
     ): int;
 
+    /**
+     * Rolls back mailbox memory counts and active suppressions caused by voided
+     * probe negatives from a faulty probe IP during a canary fault window (Bug #7).
+     */
+    public function rollbackVoidedProbeObservations(
+        string $probeIp,
+        string $providerFamily,
+        int $sinceTimestamp,
+        int $minObsForConfirmed = 2
+    ): int;
+
     public function recordWebhookEvent(NormalizedEspEvent $event, ?string $exactKey, string $status, ?string $errorMessage = null): bool;
 
     public function hasWebhookEvent(string $espProvider, string $espEventId): bool;
