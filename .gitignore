@@ -1,0 +1,36 @@
+# Composer (library package)
+/vendor/
+composer.lock
+composer.phar
+
+# Testing & coverage
+.phpunit.cache/
+.phpunit.result.cache
+/phpunit.xml
+/build/
+/coverage/
+clover.xml
+
+# Static analysis & code style caches
+.php-cs-fixer.cache
+.phpstan.cache/
+.psalm/
+
+# Environment & local artifacts
+.env
+.env.*
+!.env.example
+*.log
+*.sqlite
+*.sqlite-journal
+
+# IDEs & editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db

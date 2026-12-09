@@ -1,0 +1,200 @@
+{
+    "version": "1.0.0",
+    "default": {
+        "evidence_class": "UNKNOWN",
+        "polarity": "INCONCLUSIVE",
+        "confidence": "LOW"
+    },
+    "rules": [
+        {
+            "id": "policy_misused_511",
+            "provider_family": "*",
+            "basic_code": 550,
+            "enhanced_code": "5.1.1",
+            "pattern": "/(spamhaus|barracuda|blocklist|blacklist|reputation|policy|spf|dkim|dmarc|rbl|banned|blocked using|client host.*rejected|access denied by policy)/i",
+            "evidence_class": "POLICY_REJECTION",
+            "polarity": "PROBE_HEALTH",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "policy_57x_generic",
+            "provider_family": "*",
+            "basic_code": null,
+            "enhanced_code": "5.7.*",
+            "pattern": null,
+            "evidence_class": "POLICY_REJECTION",
+            "polarity": "PROBE_HEALTH",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "gmail_511_nonexistent",
+            "provider_family": "gmail",
+            "basic_code": 550,
+            "enhanced_code": "5.1.1",
+            "pattern": "/(does not exist|no such user|the email account that you tried to reach does not exist)/i",
+            "evidence_class": "MAILBOX_NONEXISTENT",
+            "polarity": "NEGATIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "m365_5110_recipient_not_found",
+            "provider_family": "microsoft_365",
+            "basic_code": 550,
+            "enhanced_code": "5.1.10",
+            "pattern": "/(RecipientNotFound|not found by SMTP address lookup)/i",
+            "evidence_class": "MAILBOX_NONEXISTENT",
+            "polarity": "NEGATIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "m365_541_dbeb",
+            "provider_family": "microsoft_365",
+            "basic_code": 550,
+            "enhanced_code": "5.4.1",
+            "pattern": "/(Recipient address rejected:\\s*Access denied|DBEB)/i",
+            "evidence_class": "MAILBOX_NONEXISTENT_DBEB",
+            "polarity": "NEGATIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "yahoo_554_no_account",
+            "provider_family": "yahoo",
+            "basic_code": 554,
+            "enhanced_code": null,
+            "pattern": "/(delivery error:\\s*dd\\s+This user doesn't have a .* account|doesn't have a yahoo|doesn't have a aol)/i",
+            "evidence_class": "MAILBOX_NONEXISTENT",
+            "polarity": "NEGATIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "generic_511_nonexistent",
+            "provider_family": "*",
+            "basic_code": 550,
+            "enhanced_code": "5.1.1",
+            "pattern": null,
+            "evidence_class": "MAILBOX_NONEXISTENT",
+            "polarity": "NEGATIVE",
+            "confidence": "MEDIUM"
+        },
+        {
+            "id": "generic_5110_nonexistent",
+            "provider_family": "*",
+            "basic_code": 550,
+            "enhanced_code": "5.1.10",
+            "pattern": null,
+            "evidence_class": "MAILBOX_NONEXISTENT",
+            "polarity": "NEGATIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "generic_510_516_500_user_unknown",
+            "provider_family": "*",
+            "basic_code": 550,
+            "enhanced_code": "5.1.0|5.1.6|5.0.0",
+            "pattern": "/(user unknown|unknown user|no such user|mailbox unavailable|mailbox not found|recipient.*unknown|address rejected)/i",
+            "evidence_class": "MAILBOX_NONEXISTENT_WEAK",
+            "polarity": "NEGATIVE",
+            "confidence": "MEDIUM"
+        },
+        {
+            "id": "legacy_550_no_such_user_no_enhanced",
+            "provider_family": "*",
+            "basic_code": 550,
+            "enhanced_code": null,
+            "pattern": "/(no such user|user unknown|unknown recipient|does not exist|invalid recipient|mailbox not found)/i",
+            "evidence_class": "MAILBOX_NONEXISTENT_WEAK",
+            "polarity": "NEGATIVE",
+            "confidence": "MEDIUM"
+        },
+        {
+            "id": "mailbox_disabled_521",
+            "provider_family": "*",
+            "basic_code": 550,
+            "enhanced_code": "5.2.1",
+            "pattern": null,
+            "evidence_class": "MAILBOX_DISABLED",
+            "polarity": "IMPAIRED",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "mailbox_full_522",
+            "provider_family": "*",
+            "basic_code": null,
+            "enhanced_code": "5.2.2",
+            "pattern": null,
+            "evidence_class": "MAILBOX_FULL",
+            "polarity": "IMPAIRED",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "transient_greylist_4xx",
+            "provider_family": "*",
+            "basic_code": 421,
+            "enhanced_code": null,
+            "pattern": null,
+            "evidence_class": "TRANSIENT_OR_GREYLIST",
+            "polarity": "INCONCLUSIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "transient_450_451_452",
+            "provider_family": "*",
+            "basic_code": 450,
+            "enhanced_code": null,
+            "pattern": null,
+            "evidence_class": "TRANSIENT_OR_GREYLIST",
+            "polarity": "INCONCLUSIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "transient_451",
+            "provider_family": "*",
+            "basic_code": 451,
+            "enhanced_code": null,
+            "pattern": null,
+            "evidence_class": "TRANSIENT_OR_GREYLIST",
+            "polarity": "INCONCLUSIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "transient_452",
+            "provider_family": "*",
+            "basic_code": 452,
+            "enhanced_code": null,
+            "pattern": null,
+            "evidence_class": "TRANSIENT_OR_GREYLIST",
+            "polarity": "INCONCLUSIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "indeterminate_252",
+            "provider_family": "*",
+            "basic_code": 252,
+            "enhanced_code": null,
+            "pattern": null,
+            "evidence_class": "INDETERMINATE_VRFY",
+            "polarity": "INCONCLUSIVE",
+            "confidence": "HIGH"
+        },
+        {
+            "id": "accepted_250_251",
+            "provider_family": "*",
+            "basic_code": 250,
+            "enhanced_code": null,
+            "pattern": null,
+            "evidence_class": "RCPT_ACCEPTED",
+            "polarity": "POSITIVE_CONDITIONAL",
+            "confidence": "MEDIUM"
+        },
+        {
+            "id": "forwarded_251",
+            "provider_family": "*",
+            "basic_code": 251,
+            "enhanced_code": null,
+            "pattern": null,
+            "evidence_class": "RCPT_FORWARDED",
+            "polarity": "POSITIVE_CONDITIONAL",
+            "confidence": "LOW"
+        }
+    ]
+}
