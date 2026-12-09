@@ -1,8 +1,7 @@
 # Pre-Send Email Existence Verification & Uncertainty-Reduction Architecture (v2.0 — Production-Hardened)
 
 **Role:** Senior Software Architecture Design  
-**Grounded In:** [email-verification-literature-review.md](file:///Users/kareem/Projects/email-existence-verification/email-verification-literature-review.md)  
-**Revised Against:** [Critical Review Pre-Send Email Existence Verification Architecture.md](file:///Users/kareem/Downloads/Critical%20Review%20Pre-Send%20Email%20Existence%20Verification%20Architecture.md)  
+**Grounded In:** [email-verification-literature-review.md](../email-verification-literature-review.md)  
 **Primary Objective:** Measurably reduce failed email sends caused by nonexistent mailboxes while preventing silent, self-reinforcing false rejections of genuine users under partial observability.
 
 ---

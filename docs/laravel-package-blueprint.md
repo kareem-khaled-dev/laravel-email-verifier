@@ -1,16 +1,17 @@
 # Laravel Package Blueprint: Plug-and-Play Pre-Send Email Verification
 
-**Implements:** [email-existence-architecture.md](file:///Users/kareem/.gemini/antigravity/brain/be84396b-7c1d-450f-9cbd-24d08260a58c/email-existence-architecture.md) (v2.0 Production-Hardened)  
-**Target Profile:** Single-product, reusable, plug-and-play Laravel package with publishable config & `.env` controls  
-**Default Operating Mode:** Zero-SMTP Shadow Mode (Phase 0 baseline instrumentation) → Zero-SMTP Enforcement (Phase 1) → Optional External Isolated Stage 3 Worker (Phase 2, gated by Phase 0 ROI)
+**Implements:** [email-existence-architecture.md](email-existence-architecture.md) (v2.0 Production-Hardened)  
+**Package:** `t-horizons/laravel-email-verifier` (`THorizons\EmailVerifier`)  
+**Target Runtime:** Laravel 13 + PHP 8.3+ (backward-compatible with PHP 8.0+ and Laravel 9–13)  
+**Default Operating Mode:** Zero-SMTP Shadow Mode (Phase 0 baseline instrumentation) → Zero-SMTP Enforcement (Phase 1) → Opt-In Stage 3 Probing (Phase 2, gated by Phase 0 ROI)
 
 ---
 
 ## 1. Package Design Philosophy
 
 - **Zero-Friction Plug-and-Play:** Installing the package requires **no outbound port 25**, **no external daemon**, and **no graph database**. Out of the box, it runs on Laravel's existing database, cache (Redis/database), queue, and mailer stack.
-- **Shadow-First Defaults:** Because baseline ESP bounce logs do not exist yet, `EMAIL_VERIFICATION_MODE=shadow` ships as the default. The package immediately captures authenticated ESP bounces, classifies them via the versioned Reply Registry, filters security-scanner clicks, and builds an empirical bounce-cause breakdown before blocking a single email.
-- **Developer-Controlled Economics & Policies:** Error costs (`c_fp`, `c_fn_base`, `c_challenge`), bounce-rate caps, workflow deadlines, kill switches, and mailer routing live in a publishable `config/email-verification.php` file backed by `.env` variables.
+- **Shadow-First Defaults:** Because baseline ESP bounce logs do not exist yet, `EV_MODE=shadow` ships as the default. The package immediately captures authenticated ESP bounces or RFC 3464 SMTP DSNs, classifies them via the versioned Reply Registry, filters security-scanner clicks, and builds an empirical bounce-cause breakdown before blocking a single email.
+- **Developer-Controlled Economics & Policies:** Error costs (`c_fp`, `c_fn_base`, `c_challenge`), bounce-rate caps, workflow deadlines, kill switches, and mailer routing live in a publishable `config/email-verifier.php` file backed by `.env` variables.
 - **Hexagonal & Swappable:** External concerns—ESP webhook parsers/suppression APIs, DNS resolvers, Stage 3 isolated SMTP workers, and Stage 4 vendors—sit behind clean PHP interfaces.
 
 ---
@@ -145,9 +146,18 @@ packages/laravel-email-verification/
 
 ---
 
-## 4. Publishable Configuration Design (`config/email-verification.php`)
+## 4. Publishable Configuration (`config/email-verifier.php`)
 
-Developers publish this file via `php artisan vendor:publish --tag=email-verification-config` and tune every policy, deadline, and error cost for their product:
+Install from GitHub and publish the configuration file:
+
+```bash
+composer config repositories.t-horizons-laravel-email-verifier vcs https://github.com/kareem-khaled-dev/laravel-email-verifier
+composer require t-horizons/laravel-email-verifier:^0.1
+php artisan vendor:publish --tag=email-verifier-config
+php artisan migrate
+```
+
+Key highlights in `config/email-verifier.php` (see the repository's [config/email-verifier.php](../config/email-verifier.php) for the exact live template):
 
 ```php
 <?php
@@ -412,32 +422,40 @@ return [
 ### 6.1 Sync Signup Validation & Typo/Typosquat Prompt
 ```php
 // In SignupRequest::rules()
-'email' => ['required', 'string', new VerifiableEmail(WorkflowClass::AccountSignup)],
+'email' => ['required', 'string', new VerifiableEmail(WorkflowClass::ACCOUNT_SIGNUP)],
 ```
-When the engine emits `CHALLENGE_TYPO` or `CHALLENGE_TYPOSQUAT`, the rule attaches structured session/JSON metadata (`suggested_email`, `is_typosquat`, `confirmation_token`) so the frontend renders a highlighted confirmation prompt without hard-blocking legitimate uncommon domains.
+When the engine emits `CHALLENGE_TYPO` or `CHALLENGE_TYPOSQUAT`, users can confirm and override the advisory suggestion via `confirm_email_typo=1` (or a custom field name) without hard-blocking legitimate uncommon domains.
 
 ### 6.2 Workflow Tagging & Fail-Open Pre-Send Guard
-Attach the PHP 8 attribute to any `Mailable` or `Notification` (defaults to `transactional_std` if omitted):
+Attach the PHP 8 attribute and `HasVerificationWorkflow` trait to any `Mailable` (defaults to `transactional_std` if omitted):
 ```php
-#[VerificationWorkflow(WorkflowClass::CriticalSecurity)]
-class PasswordResetMail extends Mailable { /* ... */ }
+#[VerificationWorkflow(WorkflowClass::CRITICAL_SECURITY)]
+class PasswordResetMail extends Mailable
+{
+    use HasVerificationWorkflow;
+
+    public function build(): self
+    {
+        return $this->attachVerificationWorkflowHeader()->view('emails.password-reset');
+    }
+}
 ```
 The package registers `PreSendVerificationListener` on Laravel's `Illuminate\Mail\Events\MessageSending`:
-1. Checks kill switches and workflow deadline (`500 ms` for `CriticalSecurity`, `3 s` for `AccountSignup`, fail-open on timeout/exception).
-2. Evaluates current state (using cached/memory evidence or short-lived pre-send decision matching `email_version`).
-3. Injects `X-EV-Trace-Id: {assessment_id}` header (and ESP metadata tag) so incoming ESP webhooks correlate 1:1 with the exact pre-send assessment.
-4. In `shadow` mode: logs what *would* have been suppressed and always returns `true` (send proceeds).
-5. In `enforce` mode: suppresses only when policy returns `SUPPRESS_HARD` / `UNDELIVERABLE_BY_SENDER`, or routes `UNCERTAIN` signup mail to `EV_VERIFY_MAILER` if configured.
+1. Checks kill switches and workflow deadlines (`500 ms` for `CRITICAL_SECURITY`, `3 s` for `ACCOUNT_SIGNUP`, fail-open on timeout/exception).
+2. Evaluates **all** recipients across `To`, `Cc`, and `Bcc`.
+3. Injects `X-EV-Trace-Id: {assessment_id}` **only on single-recipient non-Bcc messages** (preventing `varchar(64)` overflows and Bcc leakage).
+4. In `shadow` mode: logs what *would* have been suppressed and never blocks delivery.
+5. In `enforce` mode: blocks only explicit suppression actions (`shouldBlockDelivery()`); dispatches `EmailVerificationActionRequired` for `CHALLENGE_*` and `DEFER_AND_NOTIFY_USER` without silently cancelling mail.
 
 ### 6.3 Pending Verification UX & Human-Only Confirmation
-- **Pending Status & Email Edit (`GET /ev/pending/{token}`, `PATCH /ev/pending/{token}`):** Session-bound endpoints allowing the signup pending screen to poll/SSE for async gate results (`CHALLENGE_PENDING_USER`) and let the user edit their email atomically (incrementing `email_version` so in-flight jobs for the old email are discarded).
-- **Human-Only Confirmation (`GET /ev/confirm/{token}` → `POST /ev/confirm/{token}`):** `GET` renders a lightweight confirmation button (or OTP input)—safe against Safe Links / Proofpoint / Mimecast link scanners. Only the `POST` submission (passing CSRF + timing/UA scanner checks) marks the user verified and writes a clean `CONFIRMED_EXISTENT` human label.
+- **Pending Status & Email Edit (`GET /email-verifier/pending/{pendingToken}`, `PATCH /email-verifier/pending/{pendingToken}`):** Session- or user-bound opaque token endpoints (`PendingVerificationController::issuePendingToken()`) under `web` middleware allowing the pending screen to poll for async results (failing open after `pending_timeout_seconds`) and edit the email atomically (`incrementAccountEmailVersion()`).
+- **Human-Only Confirmation (`GET /email-verifier/confirm/{token}` → `POST /email-verifier/confirm/{token}`):** `GET` renders a confirmation button and stores `rendered_at` **server-side** in Cache. `POST` validates CSRF, server-side minimum delay, and scanner UA rules before recording `HUMAN_OWNERSHIP_CONFIRMED`.
 
 ### 6.4 Artisan Operations & Phase 0 Baseline CLI
-- `php artisan email-verify:report-baseline` — Outputs the **Phase 0 Bounce-Cause Breakdown** (syntax, typos, `NXDOMAIN`, Null MX, repeat bounces, vs. residual mailbox-level `5.1.1`/`5.1.10`/`5.4.1`), per-provider **FDR** & **FRR** with 95% Wilson confidence intervals, sample-size progress toward $n = 3{,}000$, and an automated **Stage 3 Go/No-Go** summary.
-- `php artisan email-verify:test-reply "550 5.4.1 Recipient address rejected: Access denied" --provider=microsoft_365` — Tests raw replies against `smtp-replies-v1.json`.
-- `php artisan email-verify:prune` & `php artisan email-verify:erase user@example.com` — Scheduled GDPR retention purge and DSAR erasure.
-- `php artisan email-verify:replay-dlq` — Replays failed webhook events after fixing downstream issues.
+- `php artisan email-verifier:report-baseline` — Outputs the **Phase 0 Bounce-Cause Breakdown**, human-confirmed sample progress toward $n = 3{,}000$, and Stage 3 Go/No-Go readiness.
+- `php artisan email-verifier:test-reply "550 5.4.1 Recipient address rejected: Access denied" --provider=microsoft_365` — Tests raw replies against `smtp-replies-v1.json` (`--provider` defaults to `any`).
+- `php artisan email-verifier:canary-check` — Runs configured Stage 3 positive-control canaries, tripping breakers and rolling back voided mailbox suppressions on failure.
+- `php artisan email-verifier:prune` & `php artisan email-verifier:erase user@example.com` — Scheduled GDPR retention cleanup and full DSAR erasure across memory, evidence, assessments, and webhook tables.
 
 ---
 
